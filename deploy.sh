@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  deploy.sh — 服务器安全初始化
-#  项目地址：https://github.com/Xrotor-dev/server-security
+#  deploy.sh — 服务器安全加固
+#  项目地址：https://github.com/Xrotor-dev/server-hardening
 #
 #  内容：系统更新、防火墙（UFW / firewalld）、SSH 端口、SSH 密钥登录、
 #        Fail2ban、时间同步
@@ -29,17 +29,17 @@ export DEBIAN_FRONTEND=noninteractive
 
 SSHD_CONFIG="/etc/ssh/sshd_config"
 SSHD_DIR="/etc/ssh/sshd_config.d"
-SSHD_PORT_FILE="${SSHD_DIR}/00-server-security-port.conf"
-SSHD_AUTH_FILE="${SSHD_DIR}/00-server-security-auth.conf"
+SSHD_PORT_FILE="${SSHD_DIR}/00-server-hardening-port.conf"
+SSHD_AUTH_FILE="${SSHD_DIR}/00-server-hardening-auth.conf"
 SSHD_RUN_DIR="/run/sshd"
 ROOT_SSH_DIR="/root/.ssh"
 AUTHORIZED_KEYS="${ROOT_SSH_DIR}/authorized_keys"
 # 服务器生成的私钥：供用户下载，验证成功或放弃后立即删除
 SERVER_KEY="/root/deploy_ed25519"
-F2B_JAIL_FILE="/etc/fail2ban/jail.d/99-server-security.local"
-F2B_MAIN_FILE="/etc/fail2ban/fail2ban.d/99-server-security.local"
-STATE_DIR="/var/lib/server-security"
-LOG_FILE="/var/log/server-security.log"
+F2B_JAIL_FILE="/etc/fail2ban/jail.d/99-server-hardening.local"
+F2B_MAIN_FILE="/etc/fail2ban/fail2ban.d/99-server-hardening.local"
+STATE_DIR="/var/lib/server-hardening"
+LOG_FILE="/var/log/server-hardening.log"
 APT_OPTS=(-y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
 # ----------------------------- 运行状态 ---------------------------------------
@@ -1396,7 +1396,7 @@ print_summary() {
 security_flow() {
   echo -e "${BOLD}"
   echo "=============================================================="
-  echo "   服务器安全设置"
+  echo "   服务器安全加固"
   echo "=============================================================="
   echo -e "${NC}"
   detect_os
