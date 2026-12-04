@@ -1,4 +1,4 @@
-# 服务器安全初始化
+# 服务器安全加固
 
 全新安装系统后首次运行一次：系统更新、防火墙、SSH 端口、SSH 密钥登录、Fail2ban、时间同步。
 
@@ -7,13 +7,13 @@
 以 root 登录服务器后执行：
 
 ```bash
-wget -O deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-security/main/deploy.sh && bash deploy.sh
+wget -O deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/main/deploy.sh && bash deploy.sh
 ```
 
 没有 wget 时：
 
 ```bash
-curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-security/main/deploy.sh && bash deploy.sh
+curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/main/deploy.sh && bash deploy.sh
 ```
 
 - 系统：Debian 12 / 13，Ubuntu 22.04 / 24.04，AlmaLinux 9 / 10
@@ -61,8 +61,8 @@ fail2ban-client set sshd unbanip <IP>   # 解除封禁
 通过服务商控制台的 VNC 登录后执行：
 
 ```bash
-rm -f /etc/ssh/sshd_config.d/00-server-security-port.conf   # 恢复端口 22
-rm -f /etc/ssh/sshd_config.d/00-server-security-auth.conf   # 恢复密码登录
+rm -f /etc/ssh/sshd_config.d/00-server-hardening-port.conf   # 恢复端口 22
+rm -f /etc/ssh/sshd_config.d/00-server-hardening-auth.conf   # 恢复密码登录
 systemctl restart ssh                                       # AlmaLinux：systemctl restart sshd
 ```
 
@@ -72,6 +72,6 @@ systemctl restart ssh                                       # AlmaLinux：system
 
 | 用途 | 路径 |
 |------|------|
-| SSH 端口 / 登录方式 | `/etc/ssh/sshd_config.d/00-server-security-port.conf`、`00-server-security-auth.conf` |
-| Fail2ban | `/etc/fail2ban/jail.d/99-server-security.local`、`/etc/fail2ban/fail2ban.d/99-server-security.local` |
-| 运行日志 | `/var/log/server-security.log` |
+| SSH 端口 / 登录方式 | `/etc/ssh/sshd_config.d/00-server-hardening-port.conf`、`00-server-hardening-auth.conf` |
+| Fail2ban | `/etc/fail2ban/jail.d/99-server-hardening.local`、`/etc/fail2ban/fail2ban.d/99-server-hardening.local` |
+| 运行日志 | `/var/log/server-hardening.log` |
