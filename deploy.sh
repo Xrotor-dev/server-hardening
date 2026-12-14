@@ -57,6 +57,7 @@ CUR_SSH_PORT="22"
 SSH_PORT=""
 SSH_AUTH_MODE="unknown"
 SSH_AUTH_METHODS=""
+SSH_PUBKEY_AUTH=""
 SELINUX_PORT_ADDED=""
 CLIENT_IP=""
 SERVER_IP=""
@@ -604,6 +605,7 @@ detect_ssh_auth() {
   local out permit password kbd
   SSH_AUTH_MODE="unknown"
   SSH_AUTH_METHODS=""
+  SSH_PUBKEY_AUTH=""
   command -v sshd >/dev/null 2>&1 || return 0
   mkdir -p "$SSHD_RUN_DIR" 2>/dev/null || true
   # 198.51.100.1 是文档保留地址，代表任意外部来源；同时提供 laddr、lport，
@@ -613,6 +615,7 @@ detect_ssh_auth() {
   password="$(awk '$1 == "passwordauthentication" {print $2}' <<< "$out")"
   kbd="$(awk '$1 == "kbdinteractiveauthentication" {print $2}' <<< "$out")"
   SSH_AUTH_METHODS="$(awk '$1 == "authenticationmethods" {print $2}' <<< "$out")"
+  SSH_PUBKEY_AUTH="$(awk '$1 == "pubkeyauthentication" {print $2}' <<< "$out")"
   case "$permit" in
     '') ;;
     no) SSH_AUTH_MODE=noroot ;;
@@ -758,7 +761,7 @@ EOF
     return 1
   fi
   detect_ssh_auth
-  if [[ "$SSH_AUTH_MODE" != key ]]; then
+  if [[ "$SSH_AUTH_MODE" != key || "$SSH_PUBKEY_AUTH" != yes ]]; then
     warn "SSH 登录设置没有生效（当前：$(ssh_auth_label)），可能被 ${SSHD_CONFIG} 中 Include 之前的设置或 Match 规则覆盖。"
     return 1
   fi
@@ -766,6 +769,36 @@ EOF
     warn "SSH 重启后没有在端口 ${CUR_SSH_PORT} 上监听。"
     return 1
   fi
+}
+
+# 系统关闭了密钥认证（PubkeyAuthentication no）时，测试前先开启，密码登录不变；
+# 放弃或中断时由 restore_ssh_auth 删除，恢复原样。失败返回 1
+enable_pubkey_auth() {
+  local src
+  if [[ "$SSH_PUBKEY_AUTH" != no ]]; then
+    return 0
+  fi
+  KEY_AUTH_CHANGED=1
+  ensure_sshd_include
+  cat > "$SSHD_AUTH_FILE" <<'EOF'
+# 由 deploy.sh 管理：测试密钥登录期间开启密钥认证（密码登录不变）
+PubkeyAuthentication yes
+EOF
+  if ! sshd -t >/dev/null 2>&1; then
+    warn "开启密钥认证后 SSH 配置没有通过检查（sshd -t）。"
+    return 1
+  fi
+  detect_ssh_auth
+  if [[ "$SSH_PUBKEY_AUTH" != yes ]]; then
+    src="$(grep -lisE '^[[:space:]]*PubkeyAuthentication[[:space:]]+no' "$SSHD_CONFIG" "$SSHD_DIR"/*.conf 2>/dev/null | paste -sd ' ' -)" || src=""
+    warn "系统关闭了 SSH 密钥认证（PubkeyAuthentication no），脚本无法开启：该设置位于 ${SSHD_CONFIG} 的 Include 之前、更靠前的配置文件或 Match 规则中${src:+（${src}）}。"
+    return 1
+  fi
+  if ! restart_ssh "$CUR_SSH_PORT"; then
+    warn "SSH 重启后没有在端口 ${CUR_SSH_PORT} 上监听。"
+    return 1
+  fi
+  info "系统原来关闭了 SSH 密钥认证（PubkeyAuthentication no），已开启；密码登录不变"
 }
 
 # 删除本次写入的登录方式配置，恢复系统原来的登录方式
@@ -1283,7 +1316,7 @@ setup_key_login() {
     info "测试期间 Fail2ban 暂不封禁当前 IP（${CLIENT_IP}），完成后恢复"
   fi
 
-  if verify_key_login && finish_key_login; then
+  if enable_pubkey_auth && verify_key_login && finish_key_login; then
     KEY_RESULT=done
   else
     key_rollback
