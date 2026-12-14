@@ -262,20 +262,52 @@ wait_port() {
   return 1
 }
 
-# 服务器公网 IP，用于生成本地执行的命令
+# 是否为公网 IPv4（排除内网、回环、链路本地、CGNAT、组播等地址）
+is_public_v4() {
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' a b
+  [[ "$1" =~ ^${o}\.${o}\.${o}\.${o}$ ]] || return 1
+  a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+  if (( a == 0 || a == 10 || a == 127 || a >= 224 )); then return 1; fi
+  if (( a == 100 && b >= 64 && b <= 127 )); then return 1; fi
+  if (( (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) )); then return 1; fi
+  return 0
+}
+
+# 服务器公网 IP，用于生成本地执行的命令（私钥下载、登录测试、SSH 配置）和默认的本地名称
 resolve_server_ip() {
-  local ip
+  local ip url got
   ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')" || ip=""
-  # 内网地址（NAT 服务器）时改为查询公网出口 IP
-  if [[ -z "$ip" || "$ip" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
-    if command -v curl >/dev/null 2>&1; then
-      ip="$(curl -4 -fsS --max-time 5 https://api.ipify.org 2>/dev/null || echo "$ip")"
+  if is_public_v4 "$ip"; then
+    SERVER_IP="$ip"
+    return 0
+  fi
+  # 云服务器常见 NAT：本机只有内网地址，向外部服务查询公网 IP（多个来源，兼顾中国大陆网络）
+  if command -v curl >/dev/null 2>&1; then
+    info "本机网卡只有内网地址 ${ip:-（无 IPv4）}，正在查询服务器公网 IP..."
+    for url in https://api.ipify.org https://4.ipw.cn https://myip.ipip.net https://ifconfig.me/ip; do
+      got="$(curl -4 -fsS --connect-timeout 3 --max-time 5 "$url" 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)" || got=""
+      if is_public_v4 "$got"; then
+        SERVER_IP="$got"
+        ok "服务器公网 IP：${SERVER_IP}"
+        return 0
+      fi
+    done
+  fi
+  # 只有 IPv6 的服务器：使用全局 IPv6 地址
+  got="$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')" || got=""
+  if [[ -z "$ip" && "$got" =~ ^[23][0-9A-Fa-f]{3}: ]]; then
+    SERVER_IP="$got"
+    return 0
+  fi
+  # 查询不到：由用户填写，避免把内网地址写进本地执行的命令
+  warn "无法自动取得服务器公网 IP（本机只有内网地址 ${ip:-（无）}）。"
+  while true; do
+    read_line "服务器公网 IP（本地电脑连接服务器用的地址，例如 SSH 客户端里填的 IP）: " SERVER_IP
+    if is_public_v4 "$SERVER_IP" || [[ "$SERVER_IP" =~ ^[0-9A-Fa-f:]+:[0-9A-Fa-f:]*$ || "$SERVER_IP" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$ ]]; then
+      break
     fi
-  fi
-  if [[ -z "$ip" ]]; then
-    ip="$(hostname -I 2>/dev/null | awk '{print $1}')" || ip=""
-  fi
-  SERVER_IP="$ip"
+    warn "请输入公网 IP 或域名（不能是 10.x、172.16～31.x、192.168.x 等内网地址）"
+  done
 }
 
 # 当前 SSH 会话的客户端 IP：测试密钥期间临时加入 Fail2ban 白名单
@@ -907,7 +939,7 @@ collect_key_details() {
     ok "公钥有效：${KEY_DESC}"
   fi
 
-  # 本地名称用作 SSH 别名和私钥文件名；默认取服务器 IP，管理多台服务器时不会重名
+  # 本地名称用作 SSH 别名和私钥文件名；默认取服务器公网 IP，管理多台服务器时不会重名
   default_alias="$(printf '%s' "$SERVER_IP" | tr -c 'A-Za-z0-9' '_')"
   default_alias="${default_alias:-server}"
   while true; do
@@ -958,6 +990,7 @@ print_plan() {
   echo
   echo -e "${BOLD}==================== 配置摘要 ====================${NC}"
   echo "  系统         : ${OS_PRETTY}"
+  echo "  服务器 IP    : ${SERVER_IP}（用于生成在本地电脑执行的命令）"
   echo "  系统更新     : 升级全部软件包"
   case "$FW_MODE" in
     new)
