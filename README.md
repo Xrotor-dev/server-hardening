@@ -63,8 +63,10 @@ fail2ban-client set sshd unbanip <IP>   # 解除封禁
 ```bash
 rm -f /etc/ssh/sshd_config.d/00-server-hardening-port.conf   # 恢复端口 22
 rm -f /etc/ssh/sshd_config.d/00-server-hardening-auth.conf   # 恢复密码登录
-systemctl restart ssh                                       # AlmaLinux：systemctl restart sshd
+reboot
 ```
+
+重启后生效。Ubuntu 24.04 的 SSH 端口由 ssh.socket 监听，只执行 `systemctl restart ssh` 不会改变端口；部署结束时显示的恢复命令已按本机情况给出。
 
 防火墙拦截时：Debian / Ubuntu 执行 `ufw disable`，AlmaLinux 执行 `systemctl stop firewalld`。
 
