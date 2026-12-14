@@ -82,11 +82,12 @@ TIME_SYNCED=false
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
 BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 
-info()  { echo -e "${BLUE}[信息]${NC} $*"; }
-ok()    { echo -e "${GREEN}[完成]${NC} $*"; }
-warn()  { echo -e "${YELLOW}[注意]${NC} $*"; }
-err()   { echo -e "${RED}[错误]${NC} $*" >&2; }
-step()  { echo -e "\n${BOLD}${BLUE}==> $*${NC}"; }
+# 只有颜色部分按转义解释，消息原样输出（消息中的反斜杠不会被当作转义符）
+info()  { printf '%b %s\n' "${BLUE}[信息]${NC}" "$*"; }
+ok()    { printf '%b %s\n' "${GREEN}[完成]${NC}" "$*"; }
+warn()  { printf '%b %s\n' "${YELLOW}[注意]${NC}" "$*"; }
+err()   { printf '%b %s\n' "${RED}[错误]${NC}" "$*" >&2; }
+step()  { printf '\n%b%s%b\n' "${BLUE}${BOLD}" "==> $*" "${NC}"; }
 die()   { err "$*"; exit 1; }
 # 输出一行供复制执行的命令
 cmd()   { printf '      %s\n' "$1"; }
@@ -101,7 +102,7 @@ trim() {
 # 读取一行终端输入（去掉回车与首尾空白）。用法：read_line 提示 变量名
 read_line() {
   local __reply=""
-  if ! IFS= read -rp "$(echo -e "${BOLD}?${NC} $1")" __reply </dev/tty; then
+  if ! IFS= read -rp "$(printf '%b ' "${BOLD}?${NC}")$1" __reply </dev/tty; then
     echo
     die "无法读取终端输入。"
   fi
@@ -182,7 +183,7 @@ start_logging() {
   touch "$LOG_FILE"
   chmod 600 "$LOG_FILE"
   printf '\n===== %s deploy.sh =====\n' "$(date '+%F %T')" >> "$LOG_FILE"
-  exec > >(tee -a "$LOG_FILE") 2>&1
+  exec > >(tee -i -a "$LOG_FILE") 2>&1
 }
 
 # ----------------------------- 系统检测 ---------------------------------------
@@ -302,7 +303,7 @@ resolve_server_ip() {
   # 查询不到：由用户填写，避免把内网地址写进本地执行的命令
   warn "无法自动取得服务器公网 IP（本机只有内网地址 ${ip:-（无）}）。"
   while true; do
-    read_line "服务器公网 IP（本地电脑连接服务器用的地址，例如 SSH 客户端里填的 IP）: " SERVER_IP
+    read_line "服务器公网 IP（本地电脑 SSH 连接时使用的地址）: " SERVER_IP
     if is_public_v4 "$SERVER_IP" || [[ "$SERVER_IP" =~ ^[0-9A-Fa-f:]+:[0-9A-Fa-f:]*$ || "$SERVER_IP" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$ ]]; then
       break
     fi
@@ -504,6 +505,24 @@ ensure_sshd_include() {
   install -d -m 0700 "${STATE_DIR}/backup"
   cp -p "$SSHD_CONFIG" "${STATE_DIR}/backup/sshd_config.$(date +%Y%m%d-%H%M%S)"
   sed -i "1i Include ${SSHD_DIR}/*.conf" "$SSHD_CONFIG"
+}
+
+# 让 SSH 重新读取端口设置的命令（供 VNC 恢复时执行）：Ubuntu 默认由 ssh.socket 监听端口，
+# 只重启 ssh 服务不会改变端口，需要重新生成 socket 配置
+ssh_port_reload_cmd() {
+  if [[ "$SSH_SERVICE" == ssh ]] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    printf 'systemctl daemon-reload && systemctl stop ssh.service && systemctl restart ssh.socket'
+  else
+    printf 'systemctl restart %s' "$SSH_SERVICE"
+  fi
+}
+
+# 恢复端口 22 时一并放行 22 的命令（本机防火墙只放行新端口，旧端口规则可能已删除）
+fw_allow_22_cmd() {
+  case "$FW_MODE:$FW_TOOL" in
+    new:ufw) printf 'ufw allow 22/tcp && ' ;;
+    new:firewalld) printf 'firewall-cmd --permanent --add-service=ssh && firewall-cmd --reload && ' ;;
+  esac
 }
 
 restart_ssh() {
@@ -881,7 +900,7 @@ f2b_filter_outdated() {
 collect_firewall() {
   local choice
   step "1/3 防火墙"
-  echo "  1) 启用 $(fw_label)（推荐）：拒绝所有入站连接，只放行 SSH 和你选择的端口"
+  echo "  1) 启用 $(fw_label)（推荐）：拒绝所有入站连接，只放行 SSH 与所选端口"
   if fw_active; then
     echo "  2) 不启用：关闭系统自带的 $(fw_label)，只用服务商的云防火墙"
   else
@@ -1404,7 +1423,8 @@ print_summary() {
       fi
     fi
     echo "   云防火墙中旧端口 ${ORIG_SSH_PORT} 的规则也可以删除。"
-    echo "   无法登录时，通过服务商控制台 VNC 删除 ${SSHD_PORT_FILE} 后执行 systemctl restart ${SSH_SERVICE}。"
+    echo "   无法登录时，通过服务商控制台 VNC 执行下面的命令，恢复为端口 22："
+    cmd "rm -f ${SSHD_PORT_FILE} && $(fw_allow_22_cmd)$(ssh_port_reload_cmd)"
   fi
 
   if [[ "$TIME_SYNCED" != true ]]; then
