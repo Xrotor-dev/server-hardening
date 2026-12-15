@@ -363,7 +363,7 @@ setup_firewall() {
     opened+="、80/tcp、443/tcp"
   fi
   if [[ "$SSH_PORT" != "$ORIG_SSH_PORT" ]]; then
-    # 旧端口临时放行，新端口验证后删除
+    # 原端口临时放行，新端口验证后删除
     OLD_PORT_RULE=true
   fi
   if [[ "$FW_TOOL" == ufw ]]; then
@@ -416,7 +416,7 @@ fw_revert_new_port() {
   OLD_PORT_RULE=false
 }
 
-# 新端口已通过密钥登录验证时，自动删除旧端口的临时规则
+# 新端口已通过密钥登录验证时，自动删除原端口的临时规则
 cleanup_old_port_rule() {
   if [[ "$OLD_PORT_RULE" != true || "$KEY_RESULT" != done ]]; then
     return 0
@@ -428,7 +428,7 @@ cleanup_old_port_rule() {
     firewall-cmd --reload >/dev/null || true
   fi
   OLD_PORT_RULE=false
-  ok "新端口已验证，已删除 $(fw_label) 中旧端口 ${ORIG_SSH_PORT} 的临时规则"
+  ok "新端口已验证，已删除 $(fw_label) 中原端口 ${ORIG_SSH_PORT} 的临时规则"
 }
 
 # ----------------------------- SSH 端口 ---------------------------------------
@@ -518,7 +518,7 @@ ssh_port_reload_cmd() {
   fi
 }
 
-# 恢复端口 22 时一并放行 22 的命令（本机防火墙只放行新端口，旧端口规则可能已删除）
+# 恢复端口 22 时一并放行 22 的命令（本机防火墙只放行新端口，原端口规则可能已删除）
 fw_allow_22_cmd() {
   case "$FW_MODE:$FW_TOOL" in
     new:ufw) printf 'ufw allow 22/tcp && ' ;;
@@ -1448,14 +1448,14 @@ print_summary() {
     fi
     if [[ "$OLD_PORT_RULE" == true ]]; then
       if [[ "$FW_TOOL" == ufw ]]; then
-        echo "   确认后删除旧端口的临时规则：ufw delete allow ${ORIG_SSH_PORT}/tcp"
+        echo "   确认后删除原端口的临时规则：ufw delete allow ${ORIG_SSH_PORT}/tcp"
       elif [[ "$ORIG_SSH_PORT" == 22 ]]; then
-        echo "   确认后删除旧端口的临时规则：firewall-cmd --permanent --remove-service=ssh && firewall-cmd --reload"
+        echo "   确认后删除原端口的临时规则：firewall-cmd --permanent --remove-service=ssh && firewall-cmd --reload"
       else
-        echo "   确认后删除旧端口的临时规则：firewall-cmd --permanent --remove-port=${ORIG_SSH_PORT}/tcp && firewall-cmd --reload"
+        echo "   确认后删除原端口的临时规则：firewall-cmd --permanent --remove-port=${ORIG_SSH_PORT}/tcp && firewall-cmd --reload"
       fi
     fi
-    echo "   云防火墙中旧端口 ${ORIG_SSH_PORT} 的规则也可以删除。"
+    echo "   云防火墙中原端口 ${ORIG_SSH_PORT} 的规则也可以删除。"
     echo "   无法登录时，通过服务商控制台 VNC 执行下面的命令，恢复为端口 22："
     cmd "rm -f ${SSHD_PORT_FILE} && $(fw_allow_22_cmd)$(ssh_port_reload_cmd)"
   fi
