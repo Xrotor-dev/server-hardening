@@ -8,7 +8,6 @@
 #  支持系统：Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10
 #
 #  用法：全新安装系统后，以 root 首次运行一次：bash deploy.sh
-#  不支持 curl ... | bash 方式执行（交互输入需要终端）。
 # =============================================================================
 
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -79,6 +78,7 @@ KEY_RESULT=""
 KEY_VERIFY_UNKNOWN=false
 F2B_EXTRA_IGNORE=""
 TIME_SYNCED=false
+LOG_PID=""
 
 # ----------------------------- 输出与交互 -------------------------------------
 # 输出风格：[信息] 蓝、[完成] 绿、[注意] 黄、[错误] 红；「==> 标题」为步骤；「? 」开头为需要输入
@@ -184,6 +184,7 @@ on_exit() {
   if [[ "$KEY_PENDING" == 1 ]]; then
     key_rollback
   fi
+  flush_log
   exit "$code"
 }
 
@@ -194,6 +195,22 @@ start_logging() {
   chmod 600 "$LOG_FILE"
   printf '\n===== %s deploy.sh =====\n' "$(date '+%F %T')" >> "$LOG_FILE"
   exec > >(tee -i -a "$LOG_FILE") 2>&1
+  LOG_PID=$!
+}
+
+# 等待日志进程写完剩余输出，避免结尾内容在脚本退出后才显示（最多等待 2 秒）
+flush_log() {
+  local i
+  if [[ -z "$LOG_PID" ]]; then
+    return 0
+  fi
+  exec >/dev/null 2>&1
+  for (( i = 0; i < 20; i++ )); do
+    if ! kill -0 "$LOG_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
 }
 
 # ----------------------------- 系统检测 ---------------------------------------
@@ -475,7 +492,7 @@ sshd_ports() {
   { sshd -T 2>/dev/null || true; } | awk '$1 == "port" {print $2}' | sort -un | paste -sd ',' -
 }
 
-# ListenAddress 中直接写了端口时，Port 设置不起作用，脚本不修改端口
+# ListenAddress 中直接写了端口时，Port 设置不起作用，保持现有端口
 listen_address_has_port() {
   grep -hsE '^[[:space:]]*ListenAddress[[:space:]]+(\[[^]]+\]|[0-9.]+|[A-Za-z0-9.-]+):[0-9]+[[:space:]]*$' \
     "$SSHD_CONFIG" "$SSHD_DIR"/*.conf >/dev/null 2>&1
@@ -675,7 +692,7 @@ ssh_key_supported() {
     unknown) ERRMSG="无法读取 SSH 配置（sshd -T 执行失败），请先运行 sshd -t 检查。"; return 1 ;;
   esac
   if [[ -n "$SSH_AUTH_METHODS" && "$SSH_AUTH_METHODS" != any ]]; then
-    ERRMSG="sshd 设置了 AuthenticationMethods ${SSH_AUTH_METHODS}，为避免无法登录，本脚本不修改登录方式。"
+    ERRMSG="sshd 设置了 AuthenticationMethods ${SSH_AUTH_METHODS}，为避免无法登录，保持现有设置。"
     return 1
   fi
 }
@@ -907,7 +924,7 @@ f2b_rule_text() {
 }
 
 # 封禁方式：AlmaLinux 启用 firewalld 时使用 firewalld（EPEL 版 Fail2ban 的默认方式），
-# 其余情况直接使用 nftables，不依赖系统是否装有 iptables
+# 其余情况使用 nftables
 f2b_banaction() {
   if [[ "$OS_FAMILY" == rhel ]] && systemctl is-active --quiet firewalld 2>/dev/null; then
     printf 'banaction = firewallcmd-rich-rules\n'
@@ -983,7 +1000,7 @@ collect_firewall() {
 collect_ssh_port() {
   step "SSH 端口设置"
   if listen_address_has_port; then
-    warn "sshd 的 ListenAddress 已指定端口，本脚本不修改 SSH 端口（当前：${ORIG_SSH_PORT}）。"
+    warn "sshd 的 ListenAddress 已指定端口，保持现有 SSH 端口（当前：${ORIG_SSH_PORT}）。"
     SSH_PORT="$ORIG_SSH_PORT"
     return 0
   fi
