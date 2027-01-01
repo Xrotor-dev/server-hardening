@@ -5,7 +5,7 @@
 #
 #  内容：系统更新、防火墙（UFW / firewalld）、SSH 端口、SSH 密钥登录、
 #        Fail2ban、时间同步
-#  支持系统：Debian 12 / 13，Ubuntu 22.04 / 24.04，AlmaLinux 9 / 10
+#  支持系统：Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10
 #
 #  用法：全新安装系统后，以 root 首次运行一次：bash deploy.sh
 #  不支持 curl ... | bash 方式执行（交互输入需要终端）。
@@ -27,6 +27,7 @@ F2B_WHITELIST=""
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export DEBIAN_FRONTEND=noninteractive
 
+OS_SUPPORTED="Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10"
 SSHD_CONFIG="/etc/ssh/sshd_config"
 SSHD_DIR="/etc/ssh/sshd_config.d"
 SSHD_PORT_FILE="${SSHD_DIR}/00-server-hardening-port.conf"
@@ -80,15 +81,23 @@ F2B_EXTRA_IGNORE=""
 TIME_SYNCED=false
 
 # ----------------------------- 输出与交互 -------------------------------------
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
-
-# 只有颜色部分按转义解释，消息原样输出（消息中的反斜杠不会被当作转义符）
-info()  { printf '%b %s\n' "${BLUE}[信息]${NC}" "$*"; }
-ok()    { printf '%b %s\n' "${GREEN}[完成]${NC}" "$*"; }
-warn()  { printf '%b %s\n' "${YELLOW}[注意]${NC}" "$*"; }
-err()   { printf '%b %s\n' "${RED}[错误]${NC}" "$*" >&2; }
-step()  { printf '\n%b%s%b\n' "${BLUE}${BOLD}" "==> $*" "${NC}"; }
+# 输出风格：[信息] 蓝、[完成] 绿、[注意] 黄、[错误] 红；「==> 标题」为步骤；「? 」开头为需要输入
+RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'
+BLUE=$'\033[0;34m'; BOLD=$'\033[1m'; NC=$'\033[0m'
+LINE='------------------------------------------------------------'
+banner() { printf '\n%s%s==\n   %s\n%s==%s\n' "$BOLD" "${LINE//-/=}" "$*" "${LINE//-/=}" "$NC"; }
+# sub 标题：步骤内的小标题
+sub()   { printf '\n  %s：\n' "$*"; }
+step()  { printf '\n%s==> %s%s\n' "$BLUE$BOLD" "$*" "$NC"; }
+# hint 文本：步骤内的说明（缩进两格，不带标签）
+hint()  { printf '  %s\n' "$*"; }
+info()  { printf '%s %s\n' "${BLUE}[信息]${NC}" "$*"; }
+# 摘要框：frame_open 标题 [颜色]、frame_close [颜色]
+frame_open()  { printf '\n%s==================== %s ====================%s\n' "${2:-$BOLD}" "$1" "$NC"; }
+frame_close() { printf '%s==================================================%s\n' "${1:-$BOLD}" "$NC"; }
+ok()    { printf '%s %s\n' "${GREEN}[完成]${NC}" "$*"; }
+warn()  { printf '%s %s\n' "${YELLOW}[注意]${NC}" "$*" >&2; }
+err()   { printf '%s %s\n' "${RED}[错误]${NC}" "$*" >&2; }
 die()   { err "$*"; exit 1; }
 # 输出一行供复制执行的命令
 cmd()   { printf '      %s\n' "$1"; }
@@ -103,9 +112,9 @@ trim() {
 # 读取一行终端输入（去掉回车与首尾空白）。用法：read_line 提示 变量名
 read_line() {
   local __reply=""
-  if ! IFS= read -rp "$(printf '%b ' "${BOLD}?${NC}")$1" __reply </dev/tty; then
+  if ! IFS= read -rp "${BOLD}?${NC} $1" __reply </dev/tty; then
     echo
-    die "无法读取终端输入。"
+    die "输入已中断。"
   fi
   __reply="${__reply//$'\r'/}"
   printf -v "$2" '%s' "$(trim "$__reply")"
@@ -126,8 +135,8 @@ ask_yn() {
     read_line "$1 [${hint}]: " reply
     reply="${reply:-$2}"
     case "${reply,,}" in
-      y|yes) return 0 ;;
-      n|no) return 1 ;;
+      y|yes|是) return 0 ;;
+      n|no|否) return 1 ;;
     esac
     warn "请输入 y 或 n"
   done
@@ -140,7 +149,7 @@ ask_choice() {
     if [[ "${!4}" =~ ^[1-9]$ ]] && (( ${!4} <= $3 )); then
       return 0
     fi
-    warn "无效选项：${!4}"
+    warn "请输入 1～$3 之间的整数。"
   done
 }
 
@@ -151,7 +160,7 @@ on_error() {
   if (( BASH_SUBSHELL > 0 )); then
     exit "$code"
   fi
-  err "脚本在第 ${line} 行出错（退出码 ${code}）：${command}"
+  err "脚本在第 ${line} 行出错（状态码 ${code}）：${command}"
   exit "$code"
 }
 
@@ -189,43 +198,28 @@ start_logging() {
 
 # ----------------------------- 系统检测 ---------------------------------------
 require_root_tty() {
-  [[ $EUID -eq 0 ]] || die "请使用 root 执行（可先执行 sudo -i 切换到 root）。"
-  { true </dev/tty; } 2>/dev/null || die "未检测到交互终端。请将脚本保存到服务器后执行：bash deploy.sh"
+  [[ $EUID -eq 0 ]] || die "请以 root 身份运行（可先执行 sudo -i 切换到 root）。"
+  { true </dev/tty; } 2>/dev/null || die "请在交互式终端中运行：将脚本保存到服务器后执行 bash deploy.sh。"
 }
 
 detect_os() {
-  local info id ver like
+  local info id ver
   # shellcheck disable=SC1091
-  info="$(. /etc/os-release 2>/dev/null; printf '%s|%s|%s|%s' "${ID:-}" "${VERSION_ID:-}" "${ID_LIKE:-}" "${PRETTY_NAME:-未知系统}")" || info=""
-  IFS='|' read -r id ver like OS_PRETTY <<< "$info"
-  command -v systemctl >/dev/null 2>&1 || die "未检测到 systemd。"
-  case "$id" in
-    debian|ubuntu) OS_FAMILY=debian ;;
-    almalinux|rocky|rhel|centos|ol) OS_FAMILY=rhel ;;
-    *)
-      case " ${like} " in
-        *" debian "*|*" ubuntu "*) OS_FAMILY=debian ;;
-        *" rhel "*|*" fedora "*|*" centos "*) OS_FAMILY=rhel ;;
-        *) die "仅支持 Debian、Ubuntu、AlmaLinux，当前系统：${OS_PRETTY}" ;;
-      esac
-      ;;
-  esac
-  if [[ "$OS_FAMILY" == rhel ]]; then
-    command -v dnf >/dev/null 2>&1 || die "需要 dnf（AlmaLinux 9 / 10），当前系统：${OS_PRETTY}"
-    FW_TOOL=firewalld
-  else
-    command -v apt-get >/dev/null 2>&1 || die "未找到 apt-get，当前系统：${OS_PRETTY}"
-    FW_TOOL=ufw
-  fi
+  info="$(. /etc/os-release 2>/dev/null; printf '%s|%s|%s' "${ID:-}" "${VERSION_ID:-}" "${PRETTY_NAME:-未知系统}")" || info=""
+  IFS='|' read -r id ver OS_PRETTY <<< "$info"
   case "${id}:${ver}" in
-    debian:12|debian:13|ubuntu:22.04|ubuntu:24.04|almalinux:9|almalinux:9.*|almalinux:10|almalinux:10.*)
-      ok "系统：${OS_PRETTY}"
+    debian:12|debian:13|ubuntu:22.04|ubuntu:24.04|ubuntu:26.04)
+      OS_FAMILY=debian
+      FW_TOOL=ufw
       ;;
-    *)
-      warn "${OS_PRETTY} 未经测试（已测试：Debian 12 / 13，Ubuntu 22.04 / 24.04，AlmaLinux 9 / 10）。"
-      ask_yn "是否继续？" N || exit 1
+    almalinux:9|almalinux:9.*|almalinux:10|almalinux:10.*)
+      OS_FAMILY=rhel
+      FW_TOOL=firewalld
       ;;
+    *) die "不支持当前系统：${OS_PRETTY}。支持：${OS_SUPPORTED}。" ;;
   esac
+  command -v systemctl >/dev/null 2>&1 || die "需要由 systemd 管理的系统。"
+  info "系统：${OS_PRETTY}"
   # Debian / Ubuntu 的服务名为 ssh，AlmaLinux 为 sshd
   if systemctl cat ssh.service >/dev/null 2>&1; then SSH_SERVICE=ssh; else SSH_SERVICE=sshd; fi
 }
@@ -248,6 +242,33 @@ pkg_install() {
 
 selinux_enabled() {
   command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null)" != Disabled ]]
+}
+
+# 系统后台更新（apt-daily、unattended-upgrades）或其他 apt / dpkg 进程是否在运行
+apt_busy() {
+  local unit state
+  for unit in apt-daily.service apt-daily-upgrade.service; do
+    state="$(systemctl show -p ActiveState --value "$unit" 2>/dev/null)" || state=""
+    case "$state" in active|activating|deactivating|reloading) return 0 ;; esac
+  done
+  command -v pgrep >/dev/null 2>&1 && pgrep -x 'apt|apt-get|dpkg' >/dev/null 2>&1
+}
+
+# 刚开机的系统常在后台更新软件源，等它结束后再操作，避免 apt 因锁定而失败
+wait_apt_idle() {
+  local waited=0
+  if ! apt_busy; then
+    return 0
+  fi
+  info "系统正在后台更新软件包，等待结束（最长 15 分钟）……"
+  while apt_busy; do
+    if (( waited >= 900 )); then
+      die "后台更新超过 15 分钟仍未结束，系统未修改。请稍后重新执行 bash deploy.sh。"
+    fi
+    sleep 5
+    waited=$(( waited + 5 ))
+  done
+  ok "后台更新已结束"
 }
 
 # TCP 端口是否处于监听状态
@@ -285,12 +306,12 @@ resolve_server_ip() {
   fi
   # 云服务器常见 NAT：本机只有内网地址，向外部服务查询公网 IP（多个来源，兼顾中国大陆网络）
   if command -v curl >/dev/null 2>&1; then
-    info "本机网卡只有内网地址 ${ip:-（无 IPv4）}，正在查询服务器公网 IP..."
+    info "本机网卡无公网 IPv4，正在查询公网出口地址……"
     for url in https://api.ipify.org https://4.ipw.cn https://myip.ipip.net https://ifconfig.me/ip; do
       got="$(curl -4 -fsS --connect-timeout 3 --max-time 5 "$url" 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)" || got=""
       if is_public_v4 "$got"; then
         SERVER_IP="$got"
-        ok "服务器公网 IP：${SERVER_IP}"
+        info "公网出口地址：${SERVER_IP}"
         return 0
       fi
     done
@@ -302,13 +323,13 @@ resolve_server_ip() {
     return 0
   fi
   # 查询不到：由用户填写，避免把内网地址写进本地执行的命令
-  warn "无法自动取得服务器公网 IP（本机只有内网地址 ${ip:-（无）}）。"
+  warn "公网出口地址查询失败，请手动输入。"
   while true; do
-    read_line "服务器公网 IP（本地电脑 SSH 连接时使用的地址）: " SERVER_IP
+    read_line "服务器公网 IP 或域名（用于从本地电脑连接 SSH）: " SERVER_IP
     if is_public_v4 "$SERVER_IP" || [[ "$SERVER_IP" =~ ^[0-9A-Fa-f:]+:[0-9A-Fa-f:]*$ || "$SERVER_IP" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$ ]]; then
       break
     fi
-    warn "请输入公网 IP 或域名（不能是 10.x、172.16～31.x、192.168.x 等内网地址）"
+    warn "请输入公网 IP 或域名（不能是 10.x、172.16～31.x、192.168.x 等内网地址）。"
   done
 }
 
@@ -342,20 +363,28 @@ fwd_ssh() {
   fi
 }
 
+# 关闭系统自带的防火墙。firewalld 可能只设置了开机启动而尚未运行，
+# 两种状态都要关闭，否则重启后会拦截新的 SSH 端口和其他服务。没有需要关闭的防火墙时返回 1
+fw_disable() {
+  if [[ "$FW_TOOL" == firewalld ]]; then
+    if ! fw_active && ! systemctl is-enabled --quiet firewalld 2>/dev/null; then
+      return 1
+    fi
+    systemctl disable --now firewalld >/dev/null 2>&1 || die "无法关闭 firewalld，查看状态：systemctl status firewalld"
+  else
+    fw_active || return 1
+    ufw --force disable >/dev/null || die "无法关闭 UFW，查看状态：ufw status"
+  fi
+}
+
 setup_firewall() {
   local opened="SSH ${SSH_PORT}/tcp"
-  step "防火墙（$(fw_label)）"
+  step "配置防火墙（$(fw_label)）"
   if [[ "$FW_MODE" == none ]]; then
-    # 系统自带的防火墙（例如 AlmaLinux 的 firewalld）默认开启时关闭它，否则修改 SSH 端口后会被拦截
-    if fw_active; then
-      if [[ "$FW_TOOL" == ufw ]]; then
-        ufw --force disable >/dev/null
-      else
-        systemctl disable --now firewalld >/dev/null 2>&1 || true
-      fi
-      ok "已关闭系统自带的 $(fw_label)，入站规则由服务商云防火墙负责"
+    if fw_disable; then
+      ok "已关闭系统自带的 $(fw_label)，入站规则由服务商云防火墙 / 安全组控制"
     else
-      ok "不启用 $(fw_label)，入站规则由服务商云防火墙负责"
+      ok "不启用 $(fw_label)，入站规则由服务商云防火墙 / 安全组控制"
     fi
     return 0
   fi
@@ -395,7 +424,7 @@ setup_firewall() {
     fi
     firewall-cmd --reload >/dev/null
   fi
-  ok "$(fw_label) 已启用：只放行 ${opened}"
+  ok "$(fw_label) 已启用：仅放行 ${opened}"
 }
 
 # 端口修改失败时撤销新端口的放行规则
@@ -455,16 +484,16 @@ listen_address_has_port() {
 check_ssh_port() {
   local p="$1"
   if [[ ! "$p" =~ ^[0-9]{1,5}$ ]] || (( 10#$p < 1 || 10#$p > 65535 )); then
-    ERRMSG="端口必须是 1–65535 之间的数字：$p"
+    ERRMSG="端口须为 1～65535 之间的整数。"
     return 1
   fi
   p=$(( 10#$p ))
   if [[ "$p" == 80 || "$p" == 443 ]]; then
-    ERRMSG="80 和 443 是 HTTP / HTTPS 端口，请换一个端口"
+    ERRMSG="80 和 443 是 HTTP / HTTPS 端口，请更换端口。"
     return 1
   fi
   if [[ ",${SSH_PORTS}," != *",${p},"* ]] && port_listening "$p"; then
-    ERRMSG="端口 $p 已被其他程序占用，请换一个端口"
+    ERRMSG="端口 $p 已被其他程序占用，请更换端口。"
     return 1
   fi
 }
@@ -508,7 +537,7 @@ ensure_sshd_include() {
   sed -i "1i Include ${SSHD_DIR}/*.conf" "$SSHD_CONFIG"
 }
 
-# 让 SSH 重新读取端口设置的命令（供 VNC 恢复时执行）：Ubuntu 默认由 ssh.socket 监听端口，
+# 让 SSH 重新读取端口设置的命令（供 VNC 恢复时执行）：Ubuntu 24.04 起默认由 ssh.socket 监听端口，
 # 只重启 ssh 服务不会改变端口，需要重新生成 socket 配置
 ssh_port_reload_cmd() {
   if [[ "$SSH_SERVICE" == ssh ]] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
@@ -529,7 +558,7 @@ fw_allow_22_cmd() {
 restart_ssh() {
   # $1 = 期望监听的端口。重启只结束 sshd 主进程，已建立的会话不受影响
   if [[ "$SSH_SERVICE" == ssh ]] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    # Ubuntu 22.10 起默认由 ssh.socket 监听端口：重新生成 socket 配置后重启
+    # Ubuntu 24.04 起默认由 ssh.socket 监听端口：重新生成 socket 配置后重启
     systemctl daemon-reload
     systemctl stop ssh.service 2>/dev/null || true
     systemctl restart ssh.socket || true
@@ -540,7 +569,7 @@ restart_ssh() {
     return 0
   fi
   if [[ "$SSH_SERVICE" == ssh ]] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
-    warn "ssh.socket 没有在端口 $1 上监听，改为由 ssh.service 直接监听"
+    warn "ssh.socket 未在端口 $1 上监听，改由 ssh.service 监听。"
     systemctl disable --now ssh.socket >/dev/null 2>&1 || true
     systemctl enable ssh.service >/dev/null 2>&1 || true
     systemctl restart ssh.service || true
@@ -578,12 +607,12 @@ change_ssh_port() {
         SSH_PORTS="$new"
         return 0
       fi
-      warn "SSH 没有在新端口 ${new} 上启动。"
+      warn "SSH 未在新端口 ${new} 上监听。"
     else
       warn "其他配置文件中也设置了端口（实际生效：${ports:-未知}），请检查 ${SSHD_DIR}/ 中的 Port。"
     fi
   else
-    warn "新的 SSH 配置没有通过检查（sshd -t）。"
+    warn "SSH 配置未通过检查（sshd -t）。"
   fi
   cp -p "${tmp}/sshd_config" "$SSHD_CONFIG"
   if [[ -f "${tmp}/port.conf" ]]; then
@@ -592,7 +621,7 @@ change_ssh_port() {
     rm -f "$SSHD_PORT_FILE"
   fi
   rm -rf "$tmp"
-  restart_ssh "$old" || warn "恢复后 SSH 没有在端口 ${old} 上监听。请不要关闭当前窗口，并检查：systemctl status ${SSH_SERVICE}"
+  restart_ssh "$old" || warn "还原配置后 SSH 未在端口 ${old} 上监听。请勿关闭当前窗口，并执行以下命令检查：systemctl status ${SSH_SERVICE}"
   selinux_remove_added_port
   return 1
 }
@@ -642,11 +671,11 @@ ssh_key_supported() {
     return 1
   fi
   case "$SSH_AUTH_MODE" in
-    noroot) ERRMSG="sshd 禁止 root 登录（PermitRootLogin no），本脚本只配置 root 的密钥登录。"; return 1 ;;
+    noroot) ERRMSG="sshd 禁止 root 登录（PermitRootLogin no），本脚本仅支持为 root 配置密钥登录。"; return 1 ;;
     unknown) ERRMSG="无法读取 SSH 配置（sshd -T 执行失败），请先运行 sshd -t 检查。"; return 1 ;;
   esac
   if [[ -n "$SSH_AUTH_METHODS" && "$SSH_AUTH_METHODS" != any ]]; then
-    ERRMSG="sshd 设置了 AuthenticationMethods ${SSH_AUTH_METHODS}，为避免无法登录，脚本不修改登录方式。"
+    ERRMSG="sshd 设置了 AuthenticationMethods ${SSH_AUTH_METHODS}，为避免无法登录，本脚本不修改登录方式。"
     return 1
   fi
 }
@@ -670,7 +699,7 @@ check_pubkey() {
     return 1
   fi
   if [[ "$k" == *"PRIVATE KEY"* ]]; then
-    ERRMSG="粘贴的是私钥。请粘贴 .pub 文件中的公钥，私钥不要发给任何人。"
+    ERRMSG="输入内容是私钥。请粘贴 .pub 文件中的公钥；私钥须保密，不得提供给他人。"
     return 1
   fi
   if [[ ! "$k" =~ $re ]]; then
@@ -684,7 +713,7 @@ check_pubkey() {
   fi
   bits="${info%% *}"
   if [[ "$k" == ssh-rsa[[:space:]]* && "$bits" =~ ^[0-9]+$ ]] && (( bits < 2048 )); then
-    ERRMSG="RSA 密钥只有 ${bits} 位，至少需要 2048 位（推荐使用 ed25519）。"
+    ERRMSG="RSA 密钥长度为 ${bits} 位，低于最低要求 2048 位（推荐使用 ed25519）。"
     return 1
   fi
 }
@@ -757,16 +786,16 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 EOF
   if ! sshd -t >/dev/null 2>&1; then
-    warn "新的 SSH 配置没有通过检查（sshd -t）。"
+    warn "SSH 配置未通过检查（sshd -t）。"
     return 1
   fi
   detect_ssh_auth
   if [[ "$SSH_AUTH_MODE" != key || "$SSH_PUBKEY_AUTH" != yes ]]; then
-    warn "SSH 登录设置没有生效（当前：$(ssh_auth_label)），可能被 ${SSHD_CONFIG} 中 Include 之前的设置或 Match 规则覆盖。"
+    warn "SSH 登录设置未生效（当前：$(ssh_auth_label)），可能被 ${SSHD_CONFIG} 中 Include 之前的设置或 Match 规则覆盖。"
     return 1
   fi
   if ! restart_ssh "$CUR_SSH_PORT"; then
-    warn "SSH 重启后没有在端口 ${CUR_SSH_PORT} 上监听。"
+    warn "SSH 重启后未在端口 ${CUR_SSH_PORT} 上监听。"
     return 1
   fi
 }
@@ -785,7 +814,7 @@ enable_pubkey_auth() {
 PubkeyAuthentication yes
 EOF
   if ! sshd -t >/dev/null 2>&1; then
-    warn "开启密钥认证后 SSH 配置没有通过检查（sshd -t）。"
+    warn "开启密钥认证后 SSH 配置未通过检查（sshd -t）。"
     return 1
   fi
   detect_ssh_auth
@@ -795,18 +824,18 @@ EOF
     return 1
   fi
   if ! restart_ssh "$CUR_SSH_PORT"; then
-    warn "SSH 重启后没有在端口 ${CUR_SSH_PORT} 上监听。"
+    warn "SSH 重启后未在端口 ${CUR_SSH_PORT} 上监听。"
     return 1
   fi
-  info "系统原来关闭了 SSH 密钥认证（PubkeyAuthentication no），已开启；密码登录不变"
+  info "已开启 SSH 密钥认证（系统默认设置为 PubkeyAuthentication no），密码登录不变"
 }
 
-# 删除本次写入的登录方式配置，恢复系统原来的登录方式
+# 删除本次写入的登录方式配置，还原登录方式
 restore_ssh_auth() {
   if [[ "$KEY_AUTH_CHANGED" == 1 ]]; then
     rm -f "$SSHD_AUTH_FILE"
     if ! { sshd -t >/dev/null 2>&1 && restart_ssh "$CUR_SSH_PORT"; }; then
-      warn "恢复 SSH 配置后服务异常。请不要关闭当前窗口，并检查：sshd -t && systemctl status ${SSH_SERVICE}"
+      warn "还原 SSH 配置后服务异常。请勿关闭当前窗口，并执行以下命令检查：sshd -t && systemctl status ${SSH_SERVICE}"
     fi
     KEY_AUTH_CHANGED=0
   fi
@@ -923,8 +952,8 @@ apply_fail2ban() {
   return 1
 }
 
-# OpenSSH 9.8 起由 sshd-session 记录登录日志，较旧的 Fail2ban 过滤规则可能识别不到
-f2b_filter_outdated() {
+# OpenSSH 9.8 起由 sshd-session 记录登录日志，检查 Fail2ban 的过滤规则能否识别
+f2b_filter_mismatch() {
   [[ -e /usr/lib/openssh/sshd-session || -e /usr/libexec/openssh/sshd-session ]] \
     && ! grep -qsE 'sshd-session|sshd\(\?:-session\)' /etc/fail2ban/filter.d/sshd.conf /etc/fail2ban/filter.d/sshd.local
 }
@@ -932,12 +961,13 @@ f2b_filter_outdated() {
 # ----------------------------- 交互设置 ---------------------------------------
 collect_firewall() {
   local choice
-  step "1/3 防火墙"
-  echo "  1) 启用 $(fw_label)（推荐）：拒绝所有入站连接，只放行 SSH 与所选端口"
+  step "防火墙设置"
+  hint "防火墙方式："
+  hint "  1) 启用 $(fw_label)（推荐）：拒绝所有入站连接，仅放行 SSH 与所选端口"
   if fw_active; then
-    echo "  2) 不启用：关闭系统自带的 $(fw_label)，只用服务商的云防火墙"
+    hint "  2) 不启用：关闭系统自带的 $(fw_label)，仅使用服务商云防火墙 / 安全组"
   else
-    echo "  2) 不启用：只用服务商的云防火墙"
+    hint "  2) 不启用：仅使用服务商云防火墙 / 安全组"
   fi
   ask_choice "请选择" 1 2 choice
   if [[ "$choice" == 2 ]]; then
@@ -951,13 +981,13 @@ collect_firewall() {
 }
 
 collect_ssh_port() {
-  step "2/3 SSH 端口"
+  step "SSH 端口设置"
   if listen_address_has_port; then
-    warn "sshd 的 ListenAddress 中直接写了端口，脚本不修改 SSH 端口（当前：${ORIG_SSH_PORT}）。"
+    warn "sshd 的 ListenAddress 已指定端口，本脚本不修改 SSH 端口（当前：${ORIG_SSH_PORT}）。"
     SSH_PORT="$ORIG_SSH_PORT"
     return 0
   fi
-  echo "  使用非 22 端口可以减少自动扫描，建议 10000–65000；回车保持不变。"
+  hint "使用非 22 端口可减少自动扫描，建议 10000～65000；直接回车保持不变。"
   while true; do
     ask "SSH 端口" "$ORIG_SSH_PORT" SSH_PORT
     if check_ssh_port "$SSH_PORT"; then
@@ -970,18 +1000,20 @@ collect_ssh_port() {
 
 collect_key_details() {
   local choice default_alias
-  echo
-  echo "  密钥来源："
-  echo "    1) 服务器生成（推荐新手）：稍后用一条命令把私钥下载到本地"
-  echo "    2) 已有密钥：粘贴本地 .pub 文件的内容（私钥不经过服务器）"
+  sub "密钥"
+  hint "密钥来源："
+  hint "  1) 由服务器生成（推荐）：在本地电脑执行命令下载私钥"
+  hint "  2) 使用已有密钥：粘贴本地 .pub 文件的内容（私钥不经过服务器）"
   ask_choice "请选择" 1 2 choice
   if [[ "$choice" == 1 ]]; then
     KEY_SOURCE=gen
   else
     KEY_SOURCE=paste
-    echo "  查看本地公钥：Windows PowerShell 执行 type \$env:USERPROFILE\\.ssh\\id_ed25519.pub；macOS / Linux 执行 cat ~/.ssh/id_ed25519.pub"
+    hint "查看本地公钥的命令："
+    hint "  Windows（PowerShell）：type \$env:USERPROFILE\\.ssh\\id_ed25519.pub"
+    hint "  macOS / Linux：cat ~/.ssh/id_ed25519.pub"
     while true; do
-      read_line "粘贴公钥（整行）: " SSH_PUBKEY
+      read_line "公钥（粘贴完整的一行）: " SSH_PUBKEY
       if check_pubkey "$SSH_PUBKEY"; then
         break
       fi
@@ -995,11 +1027,11 @@ collect_key_details() {
   default_alias="$(printf '%s' "$SERVER_IP" | tr -c 'A-Za-z0-9' '_')"
   default_alias="${default_alias:-server}"
   while true; do
-    ask "本地名称（以后用 ssh 名称 登录）" "$default_alias" KEY_ALIAS
+    ask "SSH 别名（配置后可用 ssh <别名> 登录）" "$default_alias" KEY_ALIAS
     if [[ "$KEY_ALIAS" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]; then
       break
     fi
-    warn "名称只能包含字母、数字和 . _ -，并以字母或数字开头"
+    warn "格式不正确：只能包含字母、数字、点、下划线、连字符，且首位须为字母或数字。"
   done
 
   if [[ "$KEY_SOURCE" == gen ]]; then
@@ -1017,18 +1049,19 @@ collect_key_details() {
 
 collect_ssh_login() {
   local choice
-  step "3/3 SSH 登录方式"
+  step "SSH 登录方式设置"
   KEY_SETUP=false
   if ! ssh_key_supported; then
     warn "${ERRMSG}保持现有登录方式。"
     return 0
   fi
   if [[ "$SSH_AUTH_MODE" == key ]]; then
-    echo "  系统已是仅密钥登录，保持不变。"
+    info "系统当前仅允许密钥登录，保持不变"
     return 0
   fi
-  echo "  1) 密钥登录（推荐）：先验证密钥可以登录，再关闭密码登录"
-  echo "  2) 保持密码登录：由 Fail2ban 限制尝试次数"
+  hint "登录方式："
+  hint "  1) 密钥登录（推荐）：验证密钥可用后关闭密码登录"
+  hint "  2) 保留密码登录：由 Fail2ban 限制尝试次数"
   ask_choice "请选择" 1 2 choice
   if [[ "$choice" == 1 ]]; then
     collect_key_details
@@ -1039,23 +1072,22 @@ collect_ssh_login() {
 print_plan() {
   local web=""
   if [[ "$OPEN_WEB" == true ]]; then web="、80/tcp、443/tcp"; fi
-  echo
-  echo -e "${BOLD}==================== 配置摘要 ====================${NC}"
+  frame_open "配置摘要"
   echo "  系统         : ${OS_PRETTY}"
-  echo "  服务器 IP    : ${SERVER_IP}（用于生成在本地电脑执行的命令）"
-  echo "  系统更新     : 升级全部软件包"
+  echo "  服务器地址   : ${SERVER_IP}（用于生成本地电脑执行的命令）"
+  echo "  系统更新     : 更新全部软件包"
   case "$FW_MODE" in
     new)
-      echo "  防火墙       : 启用 $(fw_label)，只放行 SSH ${SSH_PORT}/tcp${web}"
+      echo "  防火墙       : 启用 $(fw_label)，仅放行 SSH ${SSH_PORT}/tcp${web}"
       if [[ "$FW_TOOL" == firewalld ]]; then
         echo "                 （同时关闭 AlmaLinux 默认放行的 cockpit 9090）"
       fi
       ;;
     none)
       if fw_active; then
-        echo "  防火墙       : 关闭系统自带的 $(fw_label)（使用服务商云防火墙）"
+        echo "  防火墙       : 关闭系统自带的 $(fw_label)（使用服务商云防火墙 / 安全组）"
       else
-        echo "  防火墙       : 不启用（使用服务商云防火墙）"
+        echo "  防火墙       : 不启用（使用服务商云防火墙 / 安全组）"
       fi
       ;;
   esac
@@ -1073,7 +1105,7 @@ print_plan() {
     else
       echo "  SSH 登录     : 密钥登录（${KEY_DESC}），验证后关闭密码登录"
     fi
-    echo "  本地名称     : ${KEY_ALIAS}（以后用 ssh ${KEY_ALIAS} 登录）"
+    echo "  SSH 别名     : ${KEY_ALIAS}（配置后可用 ssh ${KEY_ALIAS} 登录）"
     echo "  Fail2ban     : 关闭密码登录前：$(f2b_rule_text password)"
     echo "                 之后：$(f2b_rule_text key)"
   else
@@ -1084,22 +1116,21 @@ print_plan() {
     echo "  白名单       : ${F2B_WHITELIST}"
   fi
   echo "  时间同步     : 开启 NTP"
-  echo -e "${BOLD}==================================================${NC}"
+  frame_close
 }
 
 confirm_plan() {
   if [[ "$SSH_PORT" != "$ORIG_SSH_PORT" ]]; then
     echo
-    echo -e "${RED}  SSH 端口将改为 ${SSH_PORT}。如果服务商启用了安全组或云防火墙，必须先在控制台放行 TCP ${SSH_PORT}，${NC}"
-    echo -e "${RED}  否则当前连接断开后将无法登录。${NC}"
-    if ! ask_yn "是否已放行 TCP ${SSH_PORT}（服务商没有启用这类防火墙时也可以继续）？" N; then
-      info "已取消，系统未修改。"
+    warn "SSH 端口将改为 ${SSH_PORT}。服务商启用了云防火墙 / 安全组时，须先在控制台放行 TCP ${SSH_PORT}，否则当前连接断开后将无法登录。"
+    if ! ask_yn "确认已放行 TCP ${SSH_PORT}，或服务商未启用云防火墙 / 安全组？" N; then
+      info "已取消，系统未修改"
       exit 0
     fi
   fi
   echo
   if ! ask_yn "开始执行？" Y; then
-    info "已取消，系统未修改。"
+    info "已取消，系统未修改"
     exit 0
   fi
 }
@@ -1108,19 +1139,21 @@ confirm_plan() {
 install_packages() {
   local -a pkgs=()
   local p has_time=false
-  step "系统更新"
+  step "更新系统并安装依赖"
   if [[ "$OS_FAMILY" == rhel ]]; then
-    # Fail2ban 位于 EPEL 软件源
+    # Fail2ban 位于 EPEL 软件源。fail2ban 是组合包，会连带安装 firewalld 并设为开机启动，
+    # 所以只安装核心的 fail2ban-server，启用 firewalld 时再加上 fail2ban-firewalld
     dnf -y install epel-release
     dnf -y upgrade --refresh
-    pkgs=(curl ca-certificates openssh-clients iproute fail2ban python3-systemd nftables chrony)
+    pkgs=(curl ca-certificates openssh-clients iproute fail2ban-server python3-systemd nftables chrony)
     if [[ "$FW_MODE" == new ]]; then
-      pkgs+=(firewalld)
+      pkgs+=(firewalld fail2ban-firewalld)
     fi
     if selinux_enabled; then
-      pkgs+=(policycoreutils-python-utils)
+      pkgs+=(policycoreutils-python-utils fail2ban-selinux)
     fi
   else
+    wait_apt_idle
     apt-get update
     apt-get "${APT_OPTS[@]}" full-upgrade
     pkgs=(curl ca-certificates openssh-client iproute2 fail2ban python3-systemd nftables)
@@ -1136,25 +1169,25 @@ install_packages() {
     fi
   fi
   pkg_install "${pkgs[@]}"
-  ok "系统更新完成"
+  ok "系统已更新，依赖已安装"
 }
 
 setup_ssh_port() {
   if [[ "$SSH_PORT" == "$ORIG_SSH_PORT" ]]; then
     return 0
   fi
-  step "SSH 端口"
+  step "修改 SSH 端口"
   if change_ssh_port; then
     ok "SSH 已在新端口 ${SSH_PORT} 上运行，当前连接不受影响"
     return 0
   fi
-  warn "SSH 端口修改失败，已恢复为 ${ORIG_SSH_PORT}"
+  warn "SSH 端口修改失败，已还原为 ${ORIG_SSH_PORT}。"
   fw_revert_new_port
   SSH_PORT="$ORIG_SSH_PORT"
 }
 
 setup_fail2ban() {
-  step "Fail2ban"
+  step "配置 Fail2ban"
   if apply_fail2ban; then
     ok "Fail2ban 已启动：SSH $(f2b_rule_text "$SSH_AUTH_MODE")"
   fi
@@ -1176,41 +1209,39 @@ print_key_test_steps() {
   if [[ "$port" == 22 ]]; then known="$ip"; else known="[${ip}]:${port}"; fi
 
   echo
-  echo -e "${BOLD}  在本地电脑上打开一个新的终端窗口，执行下面的命令（不要关闭当前窗口）：${NC}"
-  echo
+  hint "请勿关闭当前窗口。在本地电脑上打开新的终端窗口，按所用系统执行以下命令："
+  sub "Windows（PowerShell）"
   if [[ "$KEY_SOURCE" == gen ]]; then
-    echo -e "${BOLD}  ■ Windows（PowerShell）${NC}"
-    echo "    ① 下载私钥：输入服务器的 root 密码（输入时不显示），按回车"
+    hint "  1. 下载私钥（按提示输入服务器 root 密码，输入内容不显示）"
     cmd "New-Item -ItemType Directory -Force \"${win_dir}\" | Out-Null"
     cmd "scp -P ${port} ${hk} -o PreferredAuthentications=password ${remote} \"${win_key}\""
-    echo "    ② 测试密钥登录：应直接登录，不再询问服务器密码"
-    cmd "ssh -i \"${win_key}\" ${test_opts} ${login}"
-    echo
-    echo -e "${BOLD}  ■ macOS / Linux（终端）${NC}"
-    echo "    ① 下载私钥：输入服务器的 root 密码（输入时不显示），按回车"
-    cmd "mkdir -p ~/.ssh && scp -P ${port} ${hk} -o PreferredAuthentications=password ${remote} ${unix_key} && chmod 600 ${unix_key}"
-    echo "    ② 测试密钥登录：应直接登录，不再询问服务器密码"
-    cmd "ssh -i ${unix_key} ${test_opts} ${login}"
+    hint "  2. 测试密钥登录（成功时不会要求输入服务器密码）"
   else
-    echo -e "${BOLD}  ■ Windows（PowerShell）${NC}"
-    cmd "ssh -i \"${win_key}\" ${test_opts} ${login}"
-    echo -e "${BOLD}  ■ macOS / Linux（终端）${NC}"
-    cmd "ssh -i ${unix_key} ${test_opts} ${login}"
-    echo
-    echo "  - 应直接登录，不再询问服务器密码"
-    echo "  - 私钥文件名不是 ${LOCAL_KEY_FILE} 时，换成实际的文件名"
-    echo "  - 提示 Enter passphrase 时，输入的是本地私钥的保护密码，不是服务器密码"
+    hint "  测试密钥登录（成功时不会要求输入服务器密码）"
   fi
-  echo
-  echo "  常见问题："
-  echo "  - 提示 REMOTE HOST IDENTIFICATION HAS CHANGED（重装过服务器时常见）：执行下面的命令后重试"
+  cmd "ssh -i \"${win_key}\" ${test_opts} ${login}"
+  sub "macOS / Linux"
+  if [[ "$KEY_SOURCE" == gen ]]; then
+    hint "  1. 下载私钥（按提示输入服务器 root 密码，输入内容不显示）"
+    cmd "mkdir -p ~/.ssh && scp -P ${port} ${hk} -o PreferredAuthentications=password ${remote} ${unix_key} && chmod 600 ${unix_key}"
+    hint "  2. 测试密钥登录（成功时不会要求输入服务器密码）"
+  else
+    hint "  测试密钥登录（成功时不会要求输入服务器密码）"
+  fi
+  cmd "ssh -i ${unix_key} ${test_opts} ${login}"
+  sub "故障排查"
+  if [[ "$KEY_SOURCE" != gen ]]; then
+    hint "  - 私钥文件名不是 ${LOCAL_KEY_FILE} 时，将命令中的文件名替换为实际文件名"
+    hint "  - 提示 Enter passphrase 时，输入本地私钥的保护密码，而非服务器密码"
+  fi
+  hint "  - 提示 REMOTE HOST IDENTIFICATION HAS CHANGED（服务器重装系统后会出现）：执行以下命令后重试"
   cmd "ssh-keygen -R \"${known}\""
   if [[ "$KEY_SOURCE" == gen ]]; then
-    echo "  - Windows 提示 Permissions ... are too open：执行下面的命令后重试 ②"
+    hint "  - Windows 提示 Permissions ... are too open：执行以下命令后重试第 2 步"
     cmd "icacls \"${win_key}\" /inheritance:r /grant:r \"\${env:USERNAME}:F\""
   fi
   echo
-  echo "  登录成功后执行 exit，回到这个窗口继续。"
+  hint "登录成功后，在新窗口执行 exit，然后返回当前窗口继续。"
   echo
 }
 
@@ -1220,17 +1251,17 @@ verify_key_login() {
   KEY_JOURNAL_SINCE="$(date '+%F %T')"
   print_key_test_steps
   while true; do
-    if ask_yn "新窗口中是否已用密钥登录成功（没有询问服务器密码）？" N; then
+    if ask_yn "新窗口是否已通过密钥登录成功（未要求输入服务器密码）？" N; then
       if key_login_seen; then
         ok "已在系统日志中确认该密钥登录成功（${KEY_FP}）"
         return 0
       fi
-      warn "系统日志中没有找到该密钥的登录记录（${KEY_FP}）。请确认测试命令中的私钥文件正确。"
-      if ask_yn "仍要关闭密码登录吗？（不推荐：密钥实际不可用时，只能通过 VNC 恢复）" N; then
+      warn "系统日志中未找到该密钥的登录记录（${KEY_FP}）。请确认测试命令中的私钥文件正确。"
+      if ask_yn "仍要关闭密码登录？（不推荐：密钥不可用时只能通过服务商控制台 VNC 恢复）" N; then
         return 0
       fi
     fi
-    if ! ask_yn "重新测试？（选 n 放弃，恢复原来的登录方式）" Y; then
+    if ! ask_yn "重新测试？（选择 n 将放弃密钥登录，并还原登录方式）" Y; then
       return 1
     fi
   done
@@ -1244,7 +1275,7 @@ finish_key_login() {
   fi
   check_password_offered || rc=$?
   if [[ "$rc" == 1 ]]; then
-    warn "关闭密码登录后，本机测试显示 SSH 仍接受密码。"
+    warn "关闭密码登录后，检测到 SSH 仍接受密码认证。"
     return 1
   fi
   if [[ "$rc" == 2 ]]; then
@@ -1268,7 +1299,7 @@ key_rollback() {
     return 0
   fi
   KEY_PENDING=0
-  warn "密钥登录没有完成，正在恢复原来的登录方式..."
+  warn "密钥登录未完成，正在还原登录方式……"
   restore_ssh_auth
   if [[ -n "$KEY_ADDED_LINE" ]]; then
     remove_authorized_key_line "$KEY_ADDED_LINE" || true
@@ -1282,7 +1313,7 @@ key_rollback() {
   if command -v fail2ban-client >/dev/null 2>&1; then
     apply_fail2ban >/dev/null 2>&1 || true
   fi
-  info "已恢复原来的登录方式：$(ssh_auth_label)"
+  info "已还原登录方式：$(ssh_auth_label)"
 }
 
 # 写入公钥 → 用户在新窗口测试 → 在系统日志中按指纹确认 → 关闭密码登录 → 复查。
@@ -1291,7 +1322,7 @@ setup_key_login() {
   if [[ "$KEY_SETUP" != true ]]; then
     return 0
   fi
-  step "设置密钥登录"
+  step "配置密钥登录"
   detect_ssh_auth
   if ! ssh_key_supported; then
     warn "${ERRMSG}跳过密钥登录设置。"
@@ -1309,11 +1340,11 @@ setup_key_login() {
     ok "已生成密钥：${KEY_DESC}"
   fi
   install_authorized_key "$SSH_PUBKEY"
-  ok "公钥已写入 ${AUTHORIZED_KEYS}，密码登录暂时保持可用"
+  ok "公钥已写入 ${AUTHORIZED_KEYS}，验证完成前保留密码登录"
 
   F2B_EXTRA_IGNORE="$CLIENT_IP"
   if apply_fail2ban && [[ -n "$CLIENT_IP" ]]; then
-    info "测试期间 Fail2ban 暂不封禁当前 IP（${CLIENT_IP}），完成后恢复"
+    info "测试期间 Fail2ban 不封禁当前客户端 IP（${CLIENT_IP}），测试结束后取消此例外"
   fi
 
   if enable_pubkey_auth && verify_key_login && finish_key_login; then
@@ -1326,7 +1357,7 @@ setup_key_login() {
 
 setup_time_sync() {
   local i
-  step "时间同步"
+  step "配置时间同步"
   if [[ "$OS_FAMILY" == rhel ]]; then
     systemctl enable --now chronyd >/dev/null 2>&1 || true
   fi
@@ -1341,7 +1372,7 @@ setup_time_sync() {
   if [[ "$TIME_SYNCED" == true ]]; then
     ok "系统时间已同步"
   else
-    warn "系统时间尚未同步（详见结束时的说明）"
+    warn "系统时间尚未同步，处理方法见「安全加固完成」中的说明。"
   fi
 }
 
@@ -1365,18 +1396,17 @@ print_ssh_config() {
   local block
   block="$(printf 'Host %s\n    HostName %s\n    Port %s\n    User root\n    IdentityFile ~/.ssh/%s\n    IdentitiesOnly yes' \
     "$KEY_ALIAS" "${SERVER_IP:-服务器IP}" "$CUR_SSH_PORT" "$LOCAL_KEY_FILE")"
-  echo -e "${BOLD}  本地 SSH 配置（执行一次，以后用 ssh ${KEY_ALIAS} 登录；已有 Host ${KEY_ALIAS} 时先删除原来的配置段）：${NC}"
+  sub "本地 SSH 配置（在本地电脑执行一次，之后可用 ssh ${KEY_ALIAS} 登录）"
+  hint "  - 本地配置中已有 Host ${KEY_ALIAS} 时，先删除该配置段"
   if [[ "$KEY_SOURCE" != gen ]]; then
-    echo "  - 私钥文件名不是 ${LOCAL_KEY_FILE} 时，修改 IdentityFile 一行"
+    hint "  - 私钥文件名不是 ${LOCAL_KEY_FILE} 时，修改 IdentityFile 一行"
   fi
-  echo
-  echo -e "${BOLD}  ■ Windows（PowerShell）：复制从 @\" 到 Add-Content 的整段执行${NC}"
+  sub "Windows（PowerShell），复制以下整段执行"
   echo '@"'
   echo
   echo "$block"
   echo '"@ | Add-Content "$env:USERPROFILE\.ssh\config"'
-  echo
-  echo -e "${BOLD}  ■ macOS / Linux（终端）：复制从 cat 到 EOF 的整段执行${NC}"
+  sub "macOS / Linux，复制以下整段执行"
   echo "cat >> ~/.ssh/config <<'EOF'"
   echo
   echo "$block"
@@ -1387,13 +1417,12 @@ print_summary() {
   local ssh_cmd port_opt=""
   if [[ "$CUR_SSH_PORT" != 22 ]]; then port_opt="-p ${CUR_SSH_PORT} "; fi
   if [[ "$KEY_RESULT" == done ]]; then
-    ssh_cmd="ssh ${KEY_ALIAS}（需先完成下方本地 SSH 配置）"
+    ssh_cmd="ssh ${KEY_ALIAS}（需先完成下方的本地 SSH 配置）"
   else
     ssh_cmd="ssh ${port_opt}root@${SERVER_IP:-服务器IP}"
   fi
 
-  echo
-  echo -e "${GREEN}${BOLD}==================== 安全设置完成 ====================${NC}"
+  frame_open "安全加固完成" "$GREEN$BOLD"
   echo "  SSH 登录     : ${ssh_cmd}"
   echo "  SSH 认证     : $(ssh_auth_label)"
   case "$FW_MODE" in
@@ -1404,94 +1433,90 @@ print_summary() {
         echo "  防火墙       : firewalld（查看规则：firewall-cmd --list-all）"
       fi
       ;;
-    none) echo "  防火墙       : 服务商云防火墙（脚本未启用 $(fw_label)）" ;;
+    none) echo "  防火墙       : 服务商云防火墙 / 安全组（未启用 $(fw_label)）" ;;
   esac
   echo "  封禁状态     : fail2ban-client status sshd"
   echo "  解除封禁     : fail2ban-client set sshd unbanip <IP>"
-  echo "  日志文件     : ${LOG_FILE}（本页信息都已保存在其中）"
+  echo "  日志文件     : ${LOG_FILE}（包含以上及以下全部信息）"
 
   if [[ "$KEY_RESULT" == done ]]; then
-    echo
-    echo -e "${GREEN}${BOLD}------------------------------------------------------${NC}"
-    echo -e "${BOLD}  私钥：${NC}"
-    echo "  - 位置：Windows %USERPROFILE%\\.ssh\\${LOCAL_KEY_FILE}；macOS / Linux ~/.ssh/${LOCAL_KEY_FILE}"
+    sub "私钥"
+    hint "  - 位置：Windows 为 %USERPROFILE%\\.ssh\\${LOCAL_KEY_FILE}；macOS / Linux 为 ~/.ssh/${LOCAL_KEY_FILE}"
     if [[ "$KEY_SOURCE" == gen ]]; then
-      echo "  - 服务器上的副本已删除，请另行备份本地私钥"
-      echo "  - 设置私钥保护密码（可选）：ssh-keygen -p -f ~/.ssh/${LOCAL_KEY_FILE}（Windows 换成上面的位置）"
+      hint "  - 服务器上的私钥副本已删除，请自行备份本地私钥"
+      hint "  - 设置私钥保护密码（可选）：ssh-keygen -p -f <私钥位置>"
     fi
-    echo "  - 丢失时：通过服务商控制台 VNC 用 root 密码登录，执行 rm -f ${SSHD_AUTH_FILE} && systemctl restart ${SSH_SERVICE} 恢复密码登录"
-    echo
+    hint "  - 私钥丢失时：通过服务商控制台 VNC 以 root 密码登录，执行以下命令恢复密码登录"
+    cmd "rm -f ${SSHD_AUTH_FILE} && systemctl restart ${SSH_SERVICE}"
     print_ssh_config
-    echo -e "${GREEN}${BOLD}------------------------------------------------------${NC}"
     if [[ "$KEY_VERIFY_UNKNOWN" == true ]]; then
       echo
-      warn "未能自动复查密码登录是否已关闭。在本地执行下面的命令，应返回 Permission denied (publickey)："
+      warn "未能自动确认密码登录已关闭。请在本地电脑执行以下命令，应返回 Permission denied (publickey)："
       cmd "ssh -o PubkeyAuthentication=no -p ${CUR_SSH_PORT} root@${SERVER_IP:-服务器IP}"
     fi
   elif [[ "$KEY_RESULT" == aborted ]]; then
     echo
-    warn "密钥登录没有完成，SSH 保持$(ssh_auth_label)。"
+    warn "密钥登录未完成，当前登录方式：$(ssh_auth_label)。"
   fi
 
   if [[ "$FW_MODE" == none ]]; then
-    echo
-    echo -e "${YELLOW}${BOLD}  云防火墙：${NC}入站放行 TCP ${CUR_SSH_PORT}（SSH），以及之后安装的程序需要的端口。"
+    sub "服务商云防火墙 / 安全组"
+    hint "  - 入站须放行 TCP ${CUR_SSH_PORT}（SSH），以及后续部署的服务所需的端口"
   fi
 
   if [[ "$CUR_SSH_PORT" != "$ORIG_SSH_PORT" ]]; then
     echo
-    echo -e "${RED}${BOLD}  SSH 端口已由 ${ORIG_SSH_PORT} 改为 ${CUR_SSH_PORT}。${NC}"
+    warn "SSH 端口已由 ${ORIG_SSH_PORT} 改为 ${CUR_SSH_PORT}。"
     if [[ "$KEY_RESULT" == done ]]; then
-      echo "   新端口已通过密钥登录测试。"
+      hint "  - 新端口已通过密钥登录测试"
     else
-      echo "   请先在新窗口执行 ssh -p ${CUR_SSH_PORT} root@${SERVER_IP:-服务器IP} 确认可以登录，再关闭当前窗口。"
+      hint "  - 关闭当前窗口前，请在新窗口确认可以登录：ssh -p ${CUR_SSH_PORT} root@${SERVER_IP:-服务器IP}"
     fi
     if [[ "$OLD_PORT_RULE" == true ]]; then
+      hint "  - 确认可以登录后，在服务器上删除原端口的临时放行规则："
       if [[ "$FW_TOOL" == ufw ]]; then
-        echo "   确认后删除原端口的临时规则：ufw delete allow ${ORIG_SSH_PORT}/tcp"
+        cmd "ufw delete allow ${ORIG_SSH_PORT}/tcp"
       elif [[ "$ORIG_SSH_PORT" == 22 ]]; then
-        echo "   确认后删除原端口的临时规则：firewall-cmd --permanent --remove-service=ssh && firewall-cmd --reload"
+        cmd "firewall-cmd --permanent --remove-service=ssh && firewall-cmd --reload"
       else
-        echo "   确认后删除原端口的临时规则：firewall-cmd --permanent --remove-port=${ORIG_SSH_PORT}/tcp && firewall-cmd --reload"
+        cmd "firewall-cmd --permanent --remove-port=${ORIG_SSH_PORT}/tcp && firewall-cmd --reload"
       fi
     fi
-    echo "   云防火墙中原端口 ${ORIG_SSH_PORT} 的规则也可以删除。"
-    echo "   无法登录时，通过服务商控制台 VNC 执行下面的命令，恢复为端口 22："
+    hint "  - 确认可以登录后，可删除服务商云防火墙 / 安全组中原端口 ${ORIG_SSH_PORT} 的规则"
+    hint "  - 无法登录时，通过服务商控制台 VNC 执行以下命令，恢复为端口 22："
     cmd "rm -f ${SSHD_PORT_FILE} && $(fw_allow_22_cmd)$(ssh_port_reload_cmd)"
   fi
 
   if [[ "$TIME_SYNCED" != true ]]; then
     echo
-    echo -e "${YELLOW}  时间同步：尚未完成。稍后执行 timedatectl，System clock synchronized 应为 yes。${NC}"
-    echo "   只用云防火墙时，部分服务商会拦截 NTP 回包，需要在云防火墙中放行入站 UDP：源端口 123。"
+    warn "时间同步尚未完成。"
+    hint "  - 稍后执行 timedatectl 检查，System clock synchronized 应为 yes"
+    hint "  - 仍未同步时，检查服务商云防火墙 / 安全组是否拦截 NTP 响应（入站 UDP，源端口 123）"
   fi
 
-  if f2b_filter_outdated; then
+  if f2b_filter_mismatch; then
     echo
-    echo -e "${YELLOW}  Fail2ban：当前过滤规则可能识别不到新版 OpenSSH（sshd-session）的登录日志。${NC}"
-    echo "   运行一段时间后执行 fail2ban-client status sshd：若 Total failed 一直为 0，需要升级 Fail2ban。"
+    warn "Fail2ban 的过滤规则可能无法识别 sshd-session 的登录日志。"
+    hint "  - 执行 fail2ban-client status sshd 检查：有登录失败记录而 Total failed 始终为 0 时，SSH 封禁未生效"
   fi
 
   if reboot_needed; then
     echo
-    echo -e "${YELLOW}${BOLD}  内核已更新，完成上述步骤后建议执行 reboot 重启。${NC}"
+    warn "系统更新需要重启后生效。完成上述步骤后，请执行 reboot。"
   fi
-  echo -e "${GREEN}${BOLD}======================================================${NC}"
+  frame_close "$GREEN$BOLD"
 }
 
 security_flow() {
-  echo -e "${BOLD}"
-  echo "=============================================================="
-  echo "   服务器安全加固"
-  echo "=============================================================="
-  echo -e "${NC}"
+  banner "服务器安全加固"
+
+  step "准备工作"
   detect_os
   detect_ssh_ports
   detect_ssh_auth
   detect_client_ip
   resolve_server_ip
-  echo
-  echo "共 3 项设置，按回车使用默认值。确认配置摘要之前不会修改系统。"
+  info "共 3 项设置，直接回车使用默认值；确认配置摘要前不修改系统"
 
   collect_firewall
   collect_ssh_port
