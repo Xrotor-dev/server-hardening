@@ -16,22 +16,22 @@ wget -O deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/
 curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/main/deploy.sh && bash deploy.sh
 ```
 
-- 系统：Debian 12 / 13，Ubuntu 22.04 / 24.04，AlmaLinux 9 / 10
-- 回答 3 个问题：防火墙、SSH 端口、SSH 登录方式；确认摘要前不修改系统
+- 系统：Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10；其他系统不支持，直接退出
+- 依次设置防火墙、SSH 端口、SSH 登录方式，直接回车使用默认值；确认摘要前不修改系统
 
 ## 内容
 
 | 项目 | Debian / Ubuntu | AlmaLinux |
 |------|------|------|
-| 系统更新 | 升级全部软件包 | 升级全部软件包 |
+| 系统更新 | 更新全部软件包 | 更新全部软件包 |
 | 防火墙 | UFW | firewalld |
 | SSH 端口 | 修改后自动验证，失败自动还原 | 同左，并在 SELinux 中放行新端口 |
 | SSH 密钥登录 | 验证可用后关闭密码登录 | 同左 |
 | Fail2ban | 系统软件源 | EPEL |
-| 时间同步 | systemd-timesyncd | chrony |
+| 时间同步 | 系统已有的服务，没有时安装 systemd-timesyncd | chrony |
 
-- 防火墙：只放行 SSH，可选放行 80、443；不启用时关闭系统自带的防火墙
-- 修改 SSH 端口前，先在服务商的云防火墙中放行新端口
+- 防火墙：仅放行 SSH，可选放行 80、443；不启用时关闭系统自带的防火墙，并取消开机启动
+- 修改 SSH 端口前，先在服务商云防火墙 / 安全组中放行新端口
 - 系统更新只在当前大版本内进行，不更换软件源
 
 ## SSH 密钥登录
@@ -40,7 +40,7 @@ curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hard
 2. 在本地新窗口按提示测试登录
 3. 系统日志确认登录成功后，关闭密码登录并复查
 
-关闭密码登录前，放弃、出错或中断（Ctrl+C、断线）都会恢复原状。服务器生成的私钥在完成后删除。root 密码仍可用于服务商控制台的 VNC 登录。
+关闭密码登录前，放弃、出错或中断（Ctrl+C、断线）都会还原设置。服务器生成的私钥在完成后删除。root 密码仍可用于服务商控制台的 VNC 登录。
 
 ## Fail2ban
 
@@ -66,7 +66,7 @@ rm -f /etc/ssh/sshd_config.d/00-server-hardening-auth.conf   # 恢复密码登�
 reboot
 ```
 
-重启后生效。Ubuntu 24.04 的 SSH 端口由 ssh.socket 监听，只执行 `systemctl restart ssh` 不会改变端口；部署结束时显示的恢复命令已按本机情况给出。
+重启后生效。Ubuntu 24.04 / 26.04 的 SSH 端口由 ssh.socket 监听，只执行 `systemctl restart ssh` 不会改变端口；部署结束时显示的恢复命令已按本机情况给出。
 
 防火墙拦截时：Debian / Ubuntu 执行 `ufw disable`，AlmaLinux 执行 `systemctl stop firewalld`。
 
