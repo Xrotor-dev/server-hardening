@@ -16,7 +16,7 @@ wget -O deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/
 curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hardening/main/deploy.sh && bash deploy.sh
 ```
 
-- 系统：Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10；其他系统不支持，直接退出
+- 系统：Debian 12 / 13，Ubuntu 22.04 / 24.04 / 26.04，AlmaLinux 9 / 10
 - 依次设置防火墙、SSH 端口、SSH 登录方式，直接回车使用默认值；确认摘要前不修改系统
 
 ## 内容
@@ -32,7 +32,7 @@ curl -fsSL -o deploy.sh https://raw.githubusercontent.com/Xrotor-dev/server-hard
 
 - 防火墙：仅放行 SSH，可选放行 80、443；不启用时关闭系统自带的防火墙，并取消开机启动
 - 修改 SSH 端口前，先在服务商云防火墙 / 安全组中放行新端口
-- 系统更新只在当前大版本内进行，不更换软件源
+- 系统更新在当前大版本内进行
 
 ## SSH 密钥登录
 
