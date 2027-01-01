@@ -302,51 +302,77 @@ wait_port() {
   return 1
 }
 
-# 是否为公网 IPv4（排除内网、回环、链路本地、CGNAT、组播等地址）
+# 是否为公网 IPv4（排除内网、CGNAT、回环、链路本地、组播与保留地址）
 is_public_v4() {
-  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' a b
+  local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])' a b c
   [[ "$1" =~ ^${o}\.${o}\.${o}\.${o}$ ]] || return 1
-  a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}
+  a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}
   if (( a == 0 || a == 10 || a == 127 || a >= 224 )); then return 1; fi
-  if (( a == 100 && b >= 64 && b <= 127 )); then return 1; fi
-  if (( (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) )); then return 1; fi
+  case "${a}.${b}" in
+    169.254|192.168|198.18|198.19) return 1 ;;
+    100.*) if (( b >= 64 && b <= 127 )); then return 1; fi ;;
+    172.*) if (( b >= 16 && b <= 31 )); then return 1; fi ;;
+  esac
+  case "${a}.${b}.${c}" in
+    192.0.0|192.0.2|192.88.99|198.51.100|203.0.113) return 1 ;;
+  esac
   return 0
 }
 
-# 服务器公网 IP，用于生成本地执行的命令（私钥下载、登录测试、SSH 配置）和默认的本地名称
-resolve_server_ip() {
-  local ip url got
-  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')" || ip=""
-  if is_public_v4 "$ip"; then
-    SERVER_IP="$ip"
-    return 0
-  fi
-  # 云服务器常见 NAT：本机只有内网地址，向外部服务查询公网 IP（多个来源，兼顾中国大陆网络）
-  if command -v curl >/dev/null 2>&1; then
-    info "本机网卡无公网 IPv4，正在查询公网出口地址……"
-    for url in https://api.ipify.org https://4.ipw.cn https://myip.ipip.net https://ifconfig.me/ip; do
-      got="$(curl -4 -fsS --connect-timeout 3 --max-time 5 "$url" 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)" || got=""
-      if is_public_v4 "$got"; then
-        SERVER_IP="$got"
-        info "公网出口地址：${SERVER_IP}"
+# 本机网卡上的公网 IPv4：默认路由使用的地址优先，其次是其他网卡上的地址；没有时返回 1
+nic_public_v4() {
+  local ip
+  while read -r ip; do
+    if is_public_v4 "$ip"; then
+      printf '%s' "$ip"
+      return 0
+    fi
+  done < <(
+    ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}' || true
+    ip -4 -o addr show scope global 2>/dev/null | awk '{split($4, p, "/"); print p[1]}' || true
+  )
+  return 1
+}
+
+# 公网出口 IPv4（云服务器常见 NAT，网卡上只有内网地址）：依次查询多个外部服务，
+# 其中 4.ipw.cn、myip.ipip.net 在中国大陆可用；全部失败时返回 1
+query_public_v4() {
+  local url text ip
+  for url in https://api.ipify.org https://4.ipw.cn https://myip.ipip.net https://ipv4.icanhazip.com https://ifconfig.me/ip; do
+    if command -v curl >/dev/null 2>&1; then
+      text="$(curl --noproxy '*' -4 -fsS --connect-timeout 3 --max-time 5 "$url" 2>/dev/null)" || continue
+    elif command -v wget >/dev/null 2>&1; then
+      text="$(wget --no-proxy -4 -qO- -T 5 -t 1 "$url" 2>/dev/null)" || continue
+    else
+      return 1
+    fi
+    while read -r ip; do
+      if is_public_v4 "$ip"; then
+        printf '%s' "$ip"
         return 0
       fi
-    done
-  fi
-  # 只有 IPv6 的服务器：使用全局 IPv6 地址
-  got="$(ip -6 route get 2606:4700:4700::1111 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") {print $(i + 1); exit}}')" || got=""
-  if [[ -z "$ip" && "$got" =~ ^[23][0-9A-Fa-f]{3}: ]]; then
-    SERVER_IP="$got"
+    done < <(grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' <<< "$text" || true)
+  done
+  return 1
+}
+
+# 服务器公网 IPv4，用于生成本地执行的命令（私钥下载、登录测试、SSH 配置）和默认的本地名称
+resolve_server_ip() {
+  if SERVER_IP="$(nic_public_v4)"; then
     return 0
   fi
-  # 查询不到：由用户填写，避免把内网地址写进本地执行的命令
+  info "本机网卡无公网 IPv4，正在查询公网出口地址……"
+  if SERVER_IP="$(query_public_v4)"; then
+    info "公网出口地址：${SERVER_IP}"
+    return 0
+  fi
   warn "公网出口地址查询失败，请手动输入。"
   while true; do
-    read_line "服务器公网 IP 或域名（用于从本地电脑连接 SSH）: " SERVER_IP
-    if is_public_v4 "$SERVER_IP" || [[ "$SERVER_IP" =~ ^[0-9A-Fa-f:]+:[0-9A-Fa-f:]*$ || "$SERVER_IP" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$ ]]; then
+    read_line "服务器公网 IPv4（请与服务商控制台核对）: " SERVER_IP
+    if is_public_v4 "$SERVER_IP"; then
       break
     fi
-    warn "请输入公网 IP 或域名（不能是 10.x、172.16～31.x、192.168.x 等内网地址）。"
+    warn "请输入有效的公网 IPv4 地址。"
   done
 }
 
@@ -1212,7 +1238,7 @@ setup_fail2ban() {
 
 # 在本地执行的私钥下载与登录测试命令
 print_key_test_steps() {
-  local ip="${SERVER_IP:-服务器IP}" port="$CUR_SSH_PORT" host="${SERVER_IP:-服务器IP}"
+  local ip="${SERVER_IP:-服务器IP}" port="$CUR_SSH_PORT"
   local win_dir='$env:USERPROFILE\.ssh'
   local win_key="${win_dir}\\${LOCAL_KEY_FILE}"
   local unix_key="~/.ssh/${LOCAL_KEY_FILE}"
@@ -1221,8 +1247,7 @@ print_key_test_steps() {
   local test_opts="-o IdentitiesOnly=yes -o PreferredAuthentications=publickey ${hk}"
   local login="-p ${port} root@${ip}"
   local remote known
-  if [[ "$host" == *:* ]]; then host="[${host}]"; fi
-  remote="root@${host}:${SERVER_KEY}"
+  remote="root@${ip}:${SERVER_KEY}"
   if [[ "$port" == 22 ]]; then known="$ip"; else known="[${ip}]:${port}"; fi
 
   echo
